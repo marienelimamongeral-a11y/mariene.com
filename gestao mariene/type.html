@@ -1,0 +1,1031 @@
+isFirstUser = false;
+  }
+
+  const role: UserRole = isFirstUser ? 'admin' : 'colaborador';
+  const displayName =
+    (user.name as string) || (user.email as string) || 'Usuário';
+
+  const created = await client.entities.profiles.create({
+    data: {
+      user_id: user.id,
+      name: displayName,
+      role,
+      avatar_url:
+        role === 'admin'
+          ? 'https://mgx-backend-cdn.metadl.com/generate/images/629476/2026-04-23/nfmdklyaafla/avatar-admin.png'
+          : 'https://mgx-backend-cdn.metadl.com/generate/images/629476/2026-04-23/nfmdjeiaaflq/avatar-collaborator.png',
+    },
+  });
+  return (created as { data: Profile }).data;
+}
+
+export async function updateProfileRole(
+  profileId: number,
+  role: UserRole,
+): Promise<void> {
+  await client.entities.profiles.update({
+    id: String(profileId),
+    data: { role },
+  });
+}$ cd /workspace/app/frontend && cat src/lib/retry.ts
+
+import { toast } from 'sonner';
+
+interface RetryOptions {
+  maxRetries?: number;
+  baseDelay?: number;
+  retryMessage?: string;
+  finalErrorMessage?: string;
+}
+
+const DEFAULT_OPTIONS: Required<RetryOptions> = {
+  maxRetries: 3,
+  baseDelay: 1000,
+  retryMessage: 'Servidor temporariamente indisponível, tentando novamente...',
+  finalErrorMessage: 'Não foi possível conectar ao servidor. Tente novamente mais tarde.',
+};
+
+/**
+ * Check if an error is retryable (503 or network error).
+ */
+function isRetryableError(error: unknown): boolean {
+  if (!error) return false;
+
+  if (typeof error === 'object' && error !== null) {
+    const err = error as Record<string, unknown>;
+
+    // Direct status check
+    if (err.status === 503 || err.statusCode === 503) return true;
+
+    // Response object with status
+    if (
+      typeof err.response === 'object' &&
+      err.response !== null &&
+      (err.response as Record<string, unknown>).status === 503
+    ) {
+      return true;
+    }
+
+    // Error message patterns for network errors
+    const message = (err.message as string) || '';
+    if (
+      message.includes('Failed to fetch') ||
+      message.includes('NetworkError') ||
+      message.includes('Network request failed') ||
+      message.includes('net::ERR_') ||
+      message.includes('ECONNREFUSED') ||
+      message.includes('ETIMEDOUT') ||
+      message.includes('503') ||
+      message.includes('Service Unavailable')
+    ) {
+      return true;
+    }
+  }
+
+  if (typeof error === 'string') {
+    return (
+      error.includes('503') ||
+      error.includes('Failed to fetch') ||
+      error.includes('NetworkError') ||
+      error.includes('Service Unavailable')
+    );
+  }
+
+  return false;
+}
+
+/**
+ * Execute an async function with automatic retry and exponential backoff.
+ * Retries on 503 or network errors, showing toast notifications.
+ *
+ * @param fn - The async function to execute
+ * @param options - Retry configuration options
+ * @returns The result of the function call
+ * @throws The last error if all retries are exhausted
+ *
+ * @example
+ * const result = await withRetry(() => client.entities.tasks.queryAll({ limit: 500 }));
+ */
+export async function withRetry<T>(
+  fn: () => Promise<T>,
+  options?: RetryOptions,
+): Promise<T> {
+  const opts = { ...DEFAULT_OPTIONS, ...options };
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt <= opts.maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+
+      // Only retry on retryable errors
+      if (!isRetryableError(error)) {
+        throw error;
+      }
+
+      // If we've exhausted all retries, show final error and throw
+      if (attempt === opts.maxRetries) {
+        toast.error(opts.finalErrorMessage);
+        throw error;
+      }
+
+      // Show retry toast
+      toast.warning(opts.retryMessage, {
+        duration: 3000,
+      });
+
+      // Wait with exponential backoff: 1s, 2s, 4s
+      const delay = opts.baseDelay * Math.pow(2, attempt);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+
+  // Should never reach here, but TypeScript needs it
+  throw lastError;
+}
+
+/**
+ * Creates a proxy around an entity namespace (e.g. client.entities.tasks)
+ * that wraps every method call with automatic retry.
+ */
+function wrapEntityWithRetry<T extends object>(entity: T): T {
+  return new Proxy(entity, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if (typeof value === 'function') {
+        return (...args: unknown[]) => {
+          return withRetry(() => value.apply(target, args));
+        };
+      }
+      return value;
+    },
+  });
+}
+
+/**
+ * Creates a proxy around client.entities that wraps every entity
+ * access with automatic retry on its methods.
+ */
+export function wrapEntitiesWithRetry<T extends object>(entities: T): T {
+  const cache = new Map<string | symbol, unknown>();
+
+  return new Proxy(entities, {
+    get(target, prop, receiver) {
+      if (cache.has(prop)) {
+        return cache.get(prop);
+      }
+      const value = Reflect.get(target, prop, receiver);
+      if (typeof value === 'object' && value !== null) {
+        const wrapped = wrapEntityWithRetry(value as object);
+        cache.set(prop, wrapped);
+        return wrapped;
+      }
+      return value;
+    },
+  });
+}$ cd /workspace/app/backend && cat services/sales_funnel.py
+
+import logging
+from typing import Optional, Dict, Any, List
+
+from sqlalchemy import select, func
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from models.sales_funnel import SalesFunnel
+
+logger = logging.getLogger(__name__)
+
+
+class SalesFunnelService:
+    """Service layer for SalesFunnel operations"""
+
+    def __init__(self, db: AsyncSession):
+        self.db = db
+
+    async def create(self, data: Dict[str, Any], user_id: Optional[str] = None) -> Optional[SalesFunnel]:
+        try:
+            if user_id:
+                data['user_id'] = user_id
+            obj = SalesFunnel(**data)
+            self.db.add(obj)
+            await self.db.commit()
+            await self.db.refresh(obj)
+            return obj
+        except Exception as e:
+            await self.db.rollback()
+            logger.error(f"Error creating sales_funnel: {str(e)}")
+            raise
+
+    async def get_by_id(self, obj_id: int, user_id: Optional[str] = None) -> Optional[SalesFunnel]:
+        try:
+            query = select(SalesFunnel).where(SalesFunnel.id == obj_id)
+            if user_id:
+                query = query.where(SalesFunnel.user_id == user_id)
+            result = await self.db.execute(query)
+            return result.scalar_one_or_none()
+        except Exception as e:
+            logger.error(f"Error fetching sales_funnel {obj_id}: {str(e)}")
+            raise
+
+    async def get_list(
+        self,
+        skip: int = 0,
+        limit: int = 20,
+        user_id: Optional[str] = None,
+        query_dict: Optional[Dict[str, Any]] = None,
+        sort: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        try:
+            query = select(SalesFunnel)
+            count_query = select(func.count(SalesFunnel.id))
+
+            if user_id:
+                query = query.where(SalesFunnel.user_id == user_id)
+                count_query = count_query.where(SalesFunnel.user_id == user_id)
+
+            if query_dict:
+                for field, value in query_dict.items():
+                    if hasattr(SalesFunnel, field):
+                        query = query.where(getattr(SalesFunnel, field) == value)
+                        count_query = count_query.where(getattr(SalesFunnel, field) == value)
+
+            count_result = await self.db.execute(count_query)
+            total = count_result.scalar()
+
+            if sort:
+                if sort.startswith('-'):
+                    field_name = sort[1:]
+                    if hasattr(SalesFunnel, field_name):
+                        query = query.order_by(getattr(SalesFunnel, field_name).desc())
+                else:
+                    if hasattr(SalesFunnel, sort):
+                        query = query.order_by(getattr(SalesFunnel, sort))
+            else:
+                query = query.order_by(SalesFunnel.id.desc())
+
+            result = await self.db.execute(query.offset(skip).limit(limit))
+            items = result.scalars().all()
+
+            return {
+                "items": items,
+                "total": total,
+                "skip": skip,
+                "limit": limit,
+            }
+        except Exception as e:
+            logger.error(f"Error fetching sales_funnel list: {str(e)}")
+            raise
+
+    async def update(self, obj_id: int, update_data: Dict[str, Any], user_id: Optional[str] = None) -> Optional[SalesFunnel]:
+        try:
+            obj = await self.get_by_id(obj_id, user_id=user_id)
+            if not obj:
+                return None
+            for key, value in update_data.items():
+                if hasattr(obj, key) and key != 'user_id':
+                    setattr(obj, key, value)
+            await self.db.commit()
+            await self.db.refresh(obj)
+            return obj
+        except Exception as e:
+            await self.db.rollback()
+            logger.error(f"Error updating sales_funnel {obj_id}: {str(e)}")
+            raise
+
+    async def delete(self, obj_id: int, user_id: Optional[str] = None) -> bool:
+        try:
+            obj = await self.get_by_id(obj_id, user_id=user_id)
+            if not obj:
+                return False
+            await self.db.delete(obj)
+            await self.db.commit()
+            return True
+        except Exception as e:
+            await self.db.rollback()
+            logger.error(f"Error deleting sales_funnel {obj_id}: {str(e)}")
+            raise$ cd /workspace/app/frontend && find node_modules/@metagptx/web-sdk -name "*.js" -o -name "*.ts" -o -name "*.d.ts" | grep -v ".map" | head -20
+
+$ cd /workspace/app/frontend && find node_modules/@metagptx -type f | head -30
+
+$ cd /workspace/app/frontend && find node_modules -maxdepth 2 -name "web-sdk" -o -name "metagptx" | head -10 && echo "---" && ls node_modules/@metagptx 2>/dev/null || echo "not found" && echo "---" && grep -r "metagptx\|web-sdk" package.json
+
+node_modules/@metagptx/web-sdk
+---
+vite-plugin-source-locator
+web-sdk
+---
+    "@metagptx/vite-plugin-source-locator": "latest",
+    "@metagptx/web-sdk": "latest",
+$ cd /workspace/app/frontend && ls node_modules/@metagptx/web-sdk/
+
+README.md
+dist
+node_modules
+package.json
+$ cd /workspace/app/frontend && cat node_modules/@metagptx/web-sdk/dist/index.d.ts 2>/dev/null | head -100 || cat node_modules/@metagptx/web-sdk/dist/index.mjs 2>/dev/null | head -100
+
+import * as axios0 from "axios";
+import { AxiosRequestConfig } from "axios";
+
+//#region src/modules/ai.types.d.ts
+/**
+ * Message content for multimodal input
+ */
+interface ImageContent {
+  type: 'image_url';
+  image_url: {
+    url: string;
+  };
+}
+interface TextContent {
+  type: 'text';
+  text: string;
+}
+type MessageContent = string | (TextContent | ImageContent)[];
+/**
+ * Chat message for text generation
+ */
+interface ChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: MessageContent;
+}
+/**
+ * Parsed SSE chunk from streaming response
+ */
+interface StreamChunk {
+  /** Content fragment from this chunk */
+  content: string;
+}
+/**
+ * Streaming result containing the complete response
+ */
+interface StreamResult {
+  /** Complete accumulated content */
+  content: string;
+}
+/**
+ * Parameters for text generation (streaming mode)
+ */
+interface GenTxtStreamParams {
+  /** Chat messages array */
+  messages: ChatMessage[];
+  /** Model to use for generation */
+  model: string;
+  /** Enable streaming (must be true for callback mode) */
+  stream: true;
+  /** Request timeout in milliseconds */
+  timeout?: number;
+  /** Callback for each chunk of content received */
+  onChunk?: (chunk: StreamChunk) => void;
+  /** Callback when streaming completes successfully */
+  onComplete?: (result: StreamResult) => void;
+  /** Callback when an error occurs */
+  onError?: (error: Error) => void;
+}
+/**
+ * Parameters for text generation (non-streaming mode)
+ */
+interface GenTxtNonStreamParams {
+  /** Chat messages array */
+  messages: ChatMessage[];
+  /** Model to use for generation */
+  model: string;
+  /** Disable streaming */
+  stream: false;
+  /** Request timeout in milliseconds */
+  timeout?: number;
+}
+/**
+ * Union type for gentxt parameters
+ */
+type GenTxtParams = GenTxtStreamParams | GenTxtNonStreamParams;
+/**
+ * Non-streaming response from gentxt
+ */
+interface GenTxtResponse {
+  content: string;
+}
+/**
+ * Parameters for image generation (text-to-image)
+ */
+interface GenImgParams {
+  /** Text prompt for image generation */
+  prompt: string;
+  /** Model to use for generation */
+  model: string;
+  /** Image size (default: "1024x1024") */
+  size?: string;
+  /** Image quality (default: "standard"), ignored for image editing */
+  quality?: string;
+  /** Number of images to generate (default: 1) */
+  n?: number;
+  /**
+   * Base64 Data URI image(s) for image editing (img2img)
+   * Can be a single string or array for multi-image operations
+   * Examples: background replacement, virtual try-on, style transfer
+   */
+$ cd /workspace/app/frontend && grep -n "queryAll\|query(" node_modules/@metagptx/web-sdk/dist/index.d.ts | head -30
+
+209:    queryAll<T = any>(params?: {
+$ cd /workspace/app/frontend && sed -n '205,230p' node_modules/@metagptx/web-sdk/dist/index.d.ts
+
+      limit?: number;
+      skip?: number;
+      fields?: string[];
+    }): Promise<axios0.AxiosResponse<T, any, {}>>;
+    queryAll<T = any>(params?: {
+      query?: Record<string, unknown>;
+      sort?: string;
+      limit?: number;
+      skip?: number;
+      fields?: string[];
+    }): Promise<axios0.AxiosResponse<T, any, {}>>;
+    get<T = any>(params: {
+      id: string;
+      fields?: string[];
+    }): Promise<axios0.AxiosResponse<T, any, {}>>;
+    create<T = any>(params: {
+      data: Record<string, unknown>;
+    }): Promise<axios0.AxiosResponse<T, any, {}>>;
+    update<T = any>(params: {
+      id: string;
+      data: Record<string, unknown>;
+    }): Promise<axios0.AxiosResponse<T, any, {}>>;
+    delete<T = any>(params: {
+      id: string;
+    }): Promise<axios0.AxiosResponse<T, any, {}>>;
+    deleteBatch<T = any>(params: {
+$ cd /workspace/app/frontend && sed -n '1,50p' src/pages/SalesFunnel.tsx
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { client } from '@/lib/sdk';
+import { useAuth } from '@/hooks/useAuth';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import {
+  Plus,
+  Pencil,
+  Trash2,
+  TrendingUp,
+  DollarSign,
+  Target,
+  Users,
+  Calendar,
+  FileDown,
+  Paperclip,
+  Upload,
+  Download,
+  X,
+  MessageSquare,
+  Phone,
+  Mail,
+  Handshake,
+  ClipboardList,
+  RotateCcw,
+  Eye,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { generateSalesFunnelPdf } from '@/lib/salesFunnelPdf';
+import { getAPIBaseURL } from '@/lib/config';
+$ cd /workspace/app/backend && grep -n "sales_funnel\|queryAll" routers/sales_funnel.py | head -30
+
+11:from services.sales_funnel import SalesFunnelService
+27:router = APIRouter(prefix="/api/v1/entities/sales_funnel", tags=["sales_funnel"])
+172:        logger.error(f"Error creating sales_funnel: {e}", exc_info=True)
+$ cd /workspace/app/backend && sed -n '25,80p' routers/sales_funnel.py
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/v1/entities/sales_funnel", tags=["sales_funnel"])
+
+
+class SalesFunnelData(BaseModel):
+    client_name: str
+    client_email: Optional[str] = None
+    client_phone: Optional[str] = None
+    product: Optional[str] = None
+    stage: str = "lead"
+    value: Optional[float] = None
+    probability: Optional[int] = None
+    strategy: Optional[str] = None
+    notes: Optional[str] = None
+    next_action: Optional[str] = None
+    next_action_date: Optional[str] = None
+    owner_id: Optional[str] = None
+    closed_at: Optional[str] = None
+    acquisition_percent: Optional[float] = None
+    portfolio_percent: Optional[float] = None
+    commission_projected: Optional[float] = None
+    commission_value: Optional[float] = None
+    expected_close_date: Optional[str] = None
+    insurer: Optional[str] = None
+    attachments: Optional[str] = None
+
+
+class SalesFunnelUpdateData(BaseModel):
+    client_name: Optional[str] = None
+    client_email: Optional[str] = None
+    client_phone: Optional[str] = None
+    product: Optional[str] = None
+    stage: Optional[str] = None
+    value: Optional[float] = None
+    probability: Optional[int] = None
+    strategy: Optional[str] = None
+    notes: Optional[str] = None
+    next_action: Optional[str] = None
+    next_action_date: Optional[str] = None
+    owner_id: Optional[str] = None
+    closed_at: Optional[str] = None
+    acquisition_percent: Optional[float] = None
+    portfolio_percent: Optional[float] = None
+    commission_projected: Optional[float] = None
+    commission_value: Optional[float] = None
+    expected_close_date: Optional[str] = None
+    insurer: Optional[str] = None
+    attachments: Optional[str] = None
+
+
+class SalesFunnelResponse(BaseModel):
+    id: int
+    user_id: str
+    client_name: str
+    client_email: Optional[str] = None
+$ cd /workspace/app/backend && sed -n '80,150p' routers/sales_funnel.py
+
+    client_email: Optional[str] = None
+    client_phone: Optional[str] = None
+    product: Optional[str] = None
+    stage: str
+    value: Optional[float] = None
+    probability: Optional[int] = None
+    strategy: Optional[str] = None
+    notes: Optional[str] = None
+    next_action: Optional[str] = None
+    next_action_date: Optional[str] = None
+    owner_id: Optional[str] = None
+    closed_at: Optional[str] = None
+    acquisition_percent: Optional[float] = None
+    portfolio_percent: Optional[float] = None
+    commission_projected: Optional[float] = None
+    commission_value: Optional[float] = None
+    expected_close_date: Optional[str] = None
+    insurer: Optional[str] = None
+    attachments: Optional[str] = None
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+class SalesFunnelListResponse(BaseModel):
+    items: List[SalesFunnelResponse]
+    total: int
+    skip: int
+    limit: int
+
+
+def _parse_query(query: Optional[str]):
+    if not query:
+        return None
+    try:
+        return json.loads(query)
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=400, detail="Invalid query JSON format")
+
+
+@router.get("", response_model=SalesFunnelListResponse)
+async def query_list(
+    query: str = Query(None),
+    sort: str = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=2000),
+    current_user: UserResponse = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    service = SalesFunnelService(db)
+    query_dict = _parse_query(query)
+    is_admin = await _is_admin(db, str(current_user.id))
+    result = await service.get_list(
+        skip=skip,
+        limit=limit,
+        query_dict=query_dict,
+        sort=sort,
+        # Admins see all records; collaborators only their own
+        user_id=None if is_admin else str(current_user.id),
+    )
+    return result
+
+
+@router.get("/all", response_model=SalesFunnelListResponse)
+async def query_list_all(
+    query: str = Query(None),
+    sort: str = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=2000),
+$ cd /workspace/app/frontend && grep -n "sales_funnel\|queryAll\|entities(" src/pages/SalesFunnel.tsx | head -30
+
+226:      const res = await client.entities.sales_funnel.queryAll({
+244:      const p = await client.entities.profiles.queryAll({ limit: 200 });
+329:        await client.entities.sales_funnel.update({ id: String(editing.id), data: payload });
+332:        await client.entities.sales_funnel.create({ data: payload });
+347:      await client.entities.sales_funnel.delete({ id: String(id) });
+497:      await client.entities.sales_funnel.update({
+$ cd /workspace/app/frontend && sed -n '220,260p' src/pages/SalesFunnel.tsx
+
+  const [newActivityDesc, setNewActivityDesc] = useState('');
+  const [addingActivity, setAddingActivity] = useState(false);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const res = await client.entities.sales_funnel.queryAll({
+        limit: 500,
+        sort: '-id',
+      });
+      const all = ((res as { data?: { items?: SalesFunnelItem[] } }).data?.items) ?? [];
+      const visible = isAdmin
+        ? all
+        : all.filter(
+            (i) =>
+              i.owner_id === profile?.user_id ||
+              i.user_id === profile?.user_id,
+          );
+      setItems(visible);
+    } catch (err) {
+      console.error(err);
+      toast.error('Erro ao carregar funil de vendas');
+    }
+    try {
+      const p = await client.entities.profiles.queryAll({ limit: 200 });
+      setProfiles(((p as { data?: { items?: Profile[] } }).data?.items) ?? []);
+    } catch (err) {
+      console.error(err);
+    }
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    if (profile) load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile]);
+
+  const openNew = () => {
+    setEditing(null);
+    setForm(initialForm);
+    setOpen(true);
+$ cd /workspace/app/backend && sed -n '145,200p' routers/sales_funnel.py
+
+@router.get("/all", response_model=SalesFunnelListResponse)
+async def query_list_all(
+    query: str = Query(None),
+    sort: str = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=2000),
+    db: AsyncSession = Depends(get_db),
+):
+    service = SalesFunnelService(db)
+    query_dict = _parse_query(query)
+    result = await service.get_list(skip=skip, limit=limit, query_dict=query_dict, sort=sort)
+    return result
+
+
+@router.post("", response_model=SalesFunnelResponse, status_code=201)
+async def create_item(
+    data: SalesFunnelData,
+    current_user: UserResponse = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    service = SalesFunnelService(db)
+    try:
+        result = await service.create(data.model_dump(), user_id=str(current_user.id))
+        if not result:
+            raise HTTPException(status_code=400, detail="Failed to create")
+        return result
+    except Exception as e:
+        logger.error(f"Error creating sales_funnel: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/{id}", response_model=SalesFunnelResponse)
+async def get_item(
+    id: int,
+    current_user: UserResponse = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    service = SalesFunnelService(db)
+    is_admin = await _is_admin(db, str(current_user.id))
+    result = await service.get_by_id(id, user_id=None if is_admin else str(current_user.id))
+    if not result:
+        raise HTTPException(status_code=404, detail="Not found")
+    return result
+
+
+@router.put("/{id}", response_model=SalesFunnelResponse)
+async def update_item(
+    id: int,
+    data: SalesFunnelUpdateData,
+    current_user: UserResponse = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    service = SalesFunnelService(db)
+    update_dict = {k: v for k, v in data.model_dump().items() if v is not None}
+    is_admin = await _is_admin(db, str(current_user.id))
+    result = await service.update(id, update_dict, user_id=None if is_admin else str(current_user.id))
+$ cd /workspace/app/backend && cat services/sales_funnel.py
+
+import logging
+from typing import Optional, Dict, Any, List
+
+from sqlalchemy import select, func
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from models.sales_funnel import SalesFunnel
+
+logger = logging.getLogger(__name__)
+
+
+class SalesFunnelService:
+    """Service layer for SalesFunnel operations"""
+
+    def __init__(self, db: AsyncSession):
+        self.db = db
+
+    async def create(self, data: Dict[str, Any], user_id: Optional[str] = None) -> Optional[SalesFunnel]:
+        try:
+            if user_id:
+                data['user_id'] = user_id
+            obj = SalesFunnel(**data)
+            self.db.add(obj)
+            await self.db.commit()
+            await self.db.refresh(obj)
+            return obj
+        except Exception as e:
+            await self.db.rollback()
+            logger.error(f"Error creating sales_funnel: {str(e)}")
+            raise
+
+    async def get_by_id(self, obj_id: int, user_id: Optional[str] = None) -> Optional[SalesFunnel]:
+        try:
+            query = select(SalesFunnel).where(SalesFunnel.id == obj_id)
+            if user_id:
+                query = query.where(SalesFunnel.user_id == user_id)
+            result = await self.db.execute(query)
+            return result.scalar_one_or_none()
+        except Exception as e:
+            logger.error(f"Error fetching sales_funnel {obj_id}: {str(e)}")
+            raise
+
+    async def get_list(
+        self,
+        skip: int = 0,
+        limit: int = 20,
+        user_id: Optional[str] = None,
+        query_dict: Optional[Dict[str, Any]] = None,
+        sort: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        try:
+            query = select(SalesFunnel)
+            count_query = select(func.count(SalesFunnel.id))
+
+            if user_id:
+                query = query.where(SalesFunnel.user_id == user_id)
+                count_query = count_query.where(SalesFunnel.user_id == user_id)
+
+            if query_dict:
+                for field, value in query_dict.items():
+                    if hasattr(SalesFunnel, field):
+                        query = query.where(getattr(SalesFunnel, field) == value)
+                        count_query = count_query.where(getattr(SalesFunnel, field) == value)
+
+            count_result = await self.db.execute(count_query)
+            total = count_result.scalar()
+
+            if sort:
+                if sort.startswith('-'):
+                    field_name = sort[1:]
+                    if hasattr(SalesFunnel, field_name):
+                        query = query.order_by(getattr(SalesFunnel, field_name).desc())
+                else:
+                    if hasattr(SalesFunnel, sort):
+                        query = query.order_by(getattr(SalesFunnel, sort))
+            else:
+                query = query.order_by(SalesFunnel.id.desc())
+
+            result = await self.db.execute(query.offset(skip).limit(limit))
+            items = result.scalars().all()
+
+            return {
+                "items": items,
+                "total": total,
+                "skip": skip,
+                "limit": limit,
+            }
+        except Exception as e:
+            logger.error(f"Error fetching sales_funnel list: {str(e)}")
+            raise
+
+    async def update(self, obj_id: int, update_data: Dict[str, Any], user_id: Optional[str] = None) -> Optional[SalesFunnel]:
+        try:
+            obj = await self.get_by_id(obj_id, user_id=user_id)
+            if not obj:
+                return None
+            for key, value in update_data.items():
+                if hasattr(obj, key) and key != 'user_id':
+                    setattr(obj, key, value)
+            await self.db.commit()
+            await self.db.refresh(obj)
+            return obj
+        except Exception as e:
+            await self.db.rollback()
+            logger.error(f"Error updating sales_funnel {obj_id}: {str(e)}")
+            raise
+
+    async def delete(self, obj_id: int, user_id: Optional[str] = None) -> bool:
+        try:
+            obj = await self.get_by_id(obj_id, user_id=user_id)
+            if not obj:
+                return False
+            await self.db.delete(obj)
+            await self.db.commit()
+            return True
+        except Exception as e:
+            await self.db.rollback()
+            logger.error(f"Error deleting sales_funnel {obj_id}: {str(e)}")
+            raise$ cd /workspace/app/backend && cat models/sales_funnel.py
+
+from core.database import Base
+from datetime import datetime
+from sqlalchemy import Column, DateTime, Integer, String, Text, Float
+
+
+class SalesFunnel(Base):
+    __tablename__ = "sales_funnel"
+    __table_args__ = {"extend_existing": True}
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True, nullable=False)
+    user_id = Column(String, nullable=False)
+    # Client info
+    client_name = Column(String, nullable=False)
+    client_email = Column(String, nullable=True)
+    client_phone = Column(String, nullable=True)
+    # Deal info
+    product = Column(String, nullable=True)  # e.g., plano saúde, seguro vida
+    stage = Column(String, nullable=False, default="lead")
+    # stage: lead | contato | proposta | negociacao | fechado | perdido
+    value = Column(Float, nullable=True)
+    probability = Column(Integer, nullable=True)  # 0..100
+    strategy = Column(Text, nullable=True)
+    notes = Column(Text, nullable=True)
+    next_action = Column(String, nullable=True)
+    next_action_date = Column(String, nullable=True)
+    owner_id = Column(String, nullable=True)  # assigned seller (profile user_id)
+    closed_at = Column(String, nullable=True)
+    # New commission fields
+    # Acquisition percent: % da comissão de aquisição (primeira venda)
+    acquisition_percent = Column(Float, nullable=True)
+    # Portfolio percent: % da comissão de carteira (recorrência)
+    portfolio_percent = Column(Float, nullable=True)
+    # Projected commission (estimativa no momento do cadastro)
+    commission_projected = Column(Float, nullable=True)
+    # Actual commission (recebida após o fechamento)
+    commission_value = Column(Float, nullable=True)
+    # Expected close date (previsão de fechamento)
+    expected_close_date = Column(String, nullable=True)
+    # Insurer / Seguradora
+    insurer = Column(String, nullable=True)
+    # Attachments (JSON string array of {name, url, type, size, object_key})
+    attachments = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=datetime.now)
+    updated_at = Column(DateTime(timezone=True), default=datetime.now, onupdate=datetime.now)$ cd /workspace/app/frontend && cat src/lib/sdk.ts
+
+import { createClient } from '@metagptx/web-sdk';
+import { wrapEntitiesWithRetry } from './retry';
+
+const _client = createClient();
+
+/**
+ * Exported client with automatic retry (exponential backoff) on entities.
+ * All calls to client.entities.*.method() will retry up to 3 times on 503
+ * or network errors, showing user-friendly toast messages.
+ */
+export const client = new Proxy(_client, {
+  get(target, prop, receiver) {
+    if (prop === 'entities') {
+      return wrapEntitiesWithRetry(target.entities as unknown as object);
+    }
+    return Reflect.get(target, prop, receiver);
+  },
+}) as typeof _client;
+
+export type UserRole = 'admin' | 'colaborador';
+
+export interface Profile {
+  id: number;
+  user_id: string;
+  name: string;
+  role: UserRole;
+  avatar_url?: string;
+}
+
+export interface AuthUser {
+  id: string;
+  name?: string;
+  email?: string;
+  [key: string]: unknown;
+}
+
+/**
+ * Fetch current authenticated user.
+ * Returns null if not logged in.
+ */
+export async function getCurrentUser(): Promise<AuthUser | null> {
+  try {
+    const res = await client.auth.me();
+    const data = (res as { data?: AuthUser }).data;
+    if (!data || !data.id) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetch the profile for the logged-in user.
+ * If none exists yet, creates one with a default role.
+ * The first registered user becomes the admin; subsequent users become colaboradores.
+ */
+export async function ensureProfile(user: AuthUser): Promise<Profile> {
+  // Try to find an existing profile for this user
+  const existing = await client.entities.profiles.query({
+    query: { user_id: user.id },
+    limit: 1,
+  });
+  const items = (existing as { data?: { items?: Profile[] } }).data?.items ?? [];
+  if (items.length > 0) {
+    return items[0];
+  }
+
+  // Determine default role. Query all profiles (admins are globally visible)
+  // We can't queryAll on create_only true; fallback: read any profile with role admin
+  let isFirstUser = false;
+  try {
+    const adminCheck = await client.entities.profiles.queryAll({
+      query: { role: 'admin' },
+      limit: 1,
+    });
+    const adminItems =
+      (adminCheck as { data?: { items?: Profile[] } }).data?.items ?? [];
+    isFirstUser = adminItems.length === 0;
+  } catch {
+    isFirstUser = false;
+  }
+
+  const role: UserRole = isFirstUser ? 'admin' : 'colaborador';
+  const displayName =
+    (user.name as string) || (user.email as string) || 'Usuário';
+
+  const created = await client.entities.profiles.create({
+    data: {
+      user_id: user.id,
+      name: displayName,
+      role,
+      avatar_url:
+        role === 'admin'
+          ? 'https://mgx-backend-cdn.metadl.com/generate/images/629476/2026-04-23/nfmdklyaafla/avatar-admin.png'
+          : 'https://mgx-backend-cdn.metadl.com/generate/images/629476/2026-04-23/nfmdjeiaaflq/avatar-collaborator.png',
+    },
+  });
+  return (created as { data: Profile }).data;
+}
+
+export async function updateProfileRole(
+  profileId: number,
+  role: UserRole,
+): Promise<void> {
+  await client.entities.profiles.update({
+    id: String(profileId),
+    data: { role },
+  });
+}

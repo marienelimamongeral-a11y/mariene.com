@@ -1,0 +1,965 @@
+ try {
+      const dealValue = form.value ? parseFloat(form.value) : 0;
+      const acqPct = form.acquisition_percent ? parseFloat(form.acquisition_percent) : 0;
+      const portPct = form.portfolio_percent ? parseFloat(form.portfolio_percent) : 0;
+      let projected: number | undefined;
+      if (form.commission_projected) {
+        projected = parseFloat(form.commission_projected);
+      } else if (dealValue > 0 && (acqPct > 0 || portPct > 0)) {
+        projected = dealValue * ((acqPct + portPct) / 100);
+      }
+      const payload = {
+        client_name: form.client_name.trim(),
+        client_email: form.client_email.trim() || undefined,
+        client_phone: form.client_phone.trim() || undefined,
+        product: form.product || undefined,
+        stage: form.stage,
+        value: form.value ? parseFloat(form.value) : undefined,
+        probability: form.probability ? parseInt(form.probability, 10) : undefined,
+        strategy: form.strategy.trim() || undefined,
+        notes: form.notes.trim() || undefined,
+        next_action: form.next_action.trim() || undefined,
+        next_action_date: form.next_action_date || undefined,
+        owner_id: form.owner_id || undefined,
+        acquisition_percent: form.acquisition_percent ? acqPct : undefined,
+        portfolio_percent: form.portfolio_percent ? portPct : undefined,
+        commission_projected: projected,
+        commission_value: form.commission_value ? parseFloat(form.commission_value) : undefined,
+        expected_close_date: form.expected_close_date || undefined,
+        insurer: form.insurer.trim() || undefined,
+        closed_at:
+          form.stage === 'fechado' || form.stage === 'perdido'
+$ sed -n '245,290p' /workspace/app/frontend/src/pages/SalesFunnel.tsx
+
+      setClientSearchResults([]);
+      setShowClientDropdown(false);
+      return;
+    }
+    setClientSearchLoading(true);
+    try {
+      const baseUrl = getAPIBaseURL();
+      const res = await fetch(
+        `${baseUrl}/api/v1/clients/search?q=${encodeURIComponent(query)}`,
+        { credentials: 'include' },
+      );
+      if (res.ok) {
+        const data = await res.json();
+        setClientSearchResults(data.items ?? []);
+        setShowClientDropdown(true);
+      }
+    } catch (err) {
+      console.error('Client search error:', err);
+    }
+    setClientSearchLoading(false);
+  }, []);
+
+  const handleClientSearchInput = (value: string) => {
+    setClientSearchQuery(value);
+    setForm((prev) => ({ ...prev, client_name: value }));
+    if (clientSearchTimeout.current) clearTimeout(clientSearchTimeout.current);
+    clientSearchTimeout.current = setTimeout(() => searchClients(value), 300);
+  };
+
+  const selectClient = (c: ClientSearchItem) => {
+    setForm((prev) => ({
+      ...prev,
+      client_name: c.name,
+      client_email: c.email || prev.client_email,
+      client_phone: c.phone || prev.client_phone,
+      insurer: c.insurer || prev.insurer,
+    }));
+    setClientSearchQuery(c.name);
+    setShowClientDropdown(false);
+  };
+
+  // Auto-calculate projected commission
+  const computedCommissionProjected = useMemo(() => {
+    const dealValue = form.value ? parseFloat(form.value) : 0;
+    const acqPct = form.acquisition_percent ? parseFloat(form.acquisition_percent) : 0;
+    const portPct = form.portfolio_percent ? parseFloat(form.portfolio_percent) : 0;
+$ grep -n "credentials\|Authorization\|token\|getToken\|getSession" /workspace/app/frontend/src/pages/SalesFunnel.tsx | head -20
+
+254:        { credentials: 'include' },
+463:        { credentials: 'include' },
+485:        credentials: 'include',
+513:        credentials: 'include',
+$ grep -n "get_current_user\|Depends" /workspace/app/backend/routers/clients.py | head -10
+
+4:from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
+10:from dependencies.auth import get_current_user
+60:    current_user: UserResponse = Depends(get_current_user),
+61:    db: AsyncSession = Depends(get_db),
+114:    current_user: UserResponse = Depends(get_current_user),
+115:    db: AsyncSession = Depends(get_db),
+143:    current_user: UserResponse = Depends(get_current_user),
+144:    db: AsyncSession = Depends(get_db),
+165:    current_user: UserResponse = Depends(get_current_user),
+166:    db: AsyncSession = Depends(get_db),
+$ cat /workspace/app/backend/dependencies/auth.py
+
+import hashlib
+import logging
+from datetime import datetime
+from typing import Optional
+
+from core.auth import AccessTokenError, decode_access_token
+from fastapi import Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from schemas.auth import UserResponse
+
+logger = logging.getLogger(__name__)
+
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+async def get_bearer_token(
+    request: Request, credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme)
+) -> str:
+    """Extract bearer token from Authorization header."""
+    if credentials and credentials.scheme.lower() == "bearer":
+        return credentials.credentials
+
+    logger.debug("Authentication required for request %s %s", request.method, request.url.path)
+    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication credentials were not provided")
+
+
+async def get_current_user(token: str = Depends(get_bearer_token)) -> UserResponse:
+    """Dependency to get current authenticated user via JWT token."""
+    try:
+        payload = decode_access_token(token)
+    except AccessTokenError as exc:
+        # Log error type only, not the full exception which may contain sensitive token data
+        logger.warning("Token validation failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=exc.message)
+
+    user_id = payload.get("sub")
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid authentication token")
+
+    last_login_raw = payload.get("last_login")
+    last_login = None
+    if isinstance(last_login_raw, str):
+        try:
+            last_login = datetime.fromisoformat(last_login_raw)
+        except ValueError:
+            # Log user hash instead of actual user ID to avoid exposing sensitive information
+            user_hash = hashlib.sha256(str(user_id).encode()).hexdigest()[:8] if user_id else "unknown"
+            logger.debug("Failed to parse last_login for user hash: %s", user_hash)
+
+    return UserResponse(
+        id=user_id,
+        email=payload.get("email", ""),
+        name=payload.get("name"),
+        role=payload.get("role", "user"),
+        last_login=last_login,
+    )
+
+
+async def get_admin_user(current_user: UserResponse = Depends(get_current_user)) -> UserResponse:
+    """Dependency to ensure current user has admin role."""
+    if current_user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
+    return current_user
+$ grep -n "token\|Authorization\|getToken\|accessToken" /workspace/app/frontend/src/lib/sdk.ts | head -30
+
+$ cat /workspace/app/frontend/src/lib/sdk.ts
+
+import { createClient } from '@metagptx/web-sdk';
+import { wrapEntitiesWithRetry } from './retry';
+
+const _client = createClient();
+
+/**
+ * Exported client with automatic retry (exponential backoff) on entities.
+ * All calls to client.entities.*.method() will retry up to 3 times on 503
+ * or network errors, showing user-friendly toast messages.
+ */
+export const client = new Proxy(_client, {
+  get(target, prop, receiver) {
+    if (prop === 'entities') {
+      return wrapEntitiesWithRetry(target.entities as unknown as object);
+    }
+    return Reflect.get(target, prop, receiver);
+  },
+}) as typeof _client;
+
+export type UserRole = 'admin' | 'colaborador';
+
+export interface Profile {
+  id: number;
+  user_id: string;
+  name: string;
+  role: UserRole;
+  avatar_url?: string;
+}
+
+export interface AuthUser {
+  id: string;
+  name?: string;
+  email?: string;
+  [key: string]: unknown;
+}
+
+/**
+ * Fetch current authenticated user.
+ * Returns null if not logged in.
+ */
+export async function getCurrentUser(): Promise<AuthUser | null> {
+  try {
+    const res = await client.auth.me();
+    const data = (res as { data?: AuthUser }).data;
+    if (!data || !data.id) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetch the profile for the logged-in user.
+ * If none exists yet, creates one with a default role.
+ * The first registered user becomes the admin; subsequent users become colaboradores.
+ */
+export async function ensureProfile(user: AuthUser): Promise<Profile> {
+  // Try to find an existing profile for this user
+  const existing = await client.entities.profiles.query({
+    query: { user_id: user.id },
+    limit: 1,
+  });
+  const items = (existing as { data?: { items?: Profile[] } }).data?.items ?? [];
+  if (items.length > 0) {
+    return items[0];
+  }
+
+  // Determine default role. Query all profiles (admins are globally visible)
+  // We can't queryAll on create_only true; fallback: read any profile with role admin
+  let isFirstUser = false;
+  try {
+    const adminCheck = await client.entities.profiles.queryAll({
+      query: { role: 'admin' },
+      limit: 1,
+    });
+    const adminItems =
+      (adminCheck as { data?: { items?: Profile[] } }).data?.items ?? [];
+    isFirstUser = adminItems.length === 0;
+  } catch {
+    isFirstUser = false;
+  }
+
+  const role: UserRole = isFirstUser ? 'admin' : 'colaborador';
+  const displayName =
+    (user.name as string) || (user.email as string) || 'Usuário';
+
+  const created = await client.entities.profiles.create({
+    data: {
+      user_id: user.id,
+      name: displayName,
+      role,
+      avatar_url:
+        role === 'admin'
+          ? 'https://mgx-backend-cdn.metadl.com/generate/images/629476/2026-04-23/nfmdklyaafla/avatar-admin.png'
+          : 'https://mgx-backend-cdn.metadl.com/generate/images/629476/2026-04-23/nfmdjeiaaflq/avatar-collaborator.png',
+    },
+  });
+  return (created as { data: Profile }).data;
+}
+
+export async function updateProfileRole(
+  profileId: number,
+  role: UserRole,
+): Promise<void> {
+  await client.entities.profiles.update({
+    id: String(profileId),
+    data: { role },
+  });
+}$ grep -rn "getToken\|access_token\|auth.*token\|client\.auth" /workspace/app/frontend/src/ --include="*.ts" --include="*.tsx" | grep -v node_modules | head -20
+
+/workspace/app/frontend/src/hooks/useAuth.tsx:44:    client.auth.toLogin();
+/workspace/app/frontend/src/hooks/useAuth.tsx:48:    await client.auth.logout();
+/workspace/app/frontend/src/lib/sdk.ts:43:    const res = await client.auth.me();
+/workspace/app/frontend/src/pages/AuthCallback.tsx:6:    client.auth.login();
+/workspace/app/frontend/src/pages/Timeclock.tsx:165:      // open session with the correct user_id that matches the auth token.
+$ sed -n '455,495p' /workspace/app/frontend/src/pages/SalesFunnel.tsx
+
+  };
+
+  const loadActivities = async (dealId: number) => {
+    setActivitiesLoading(true);
+    try {
+      const baseUrl = getAPIBaseURL();
+      const res = await fetch(
+        `${baseUrl}/api/v1/entities/deal_activities?deal_id=${dealId}&limit=200`,
+        { credentials: 'include' },
+      );
+      if (res.ok) {
+        const data = await res.json();
+        setActivities(data.items ?? []);
+      } else {
+        setActivities([]);
+      }
+    } catch (err) {
+      console.error(err);
+      setActivities([]);
+    }
+    setActivitiesLoading(false);
+  };
+
+  const addActivity = async () => {
+    if (!newActivityDesc.trim() || !detailDeal) return;
+    setAddingActivity(true);
+    try {
+      const baseUrl = getAPIBaseURL();
+      const res = await fetch(`${baseUrl}/api/v1/entities/deal_activities`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deal_id: detailDeal.id,
+          activity_type: newActivityType,
+          description: newActivityDesc.trim(),
+        }),
+      });
+      if (res.ok) {
+        toast.success('Atividade registrada');
+        setNewActivityDesc('');
+$ cat /workspace/app/backend/routers/deal_activities.py
+
+import logging
+from typing import List, Optional
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from core.database import get_db
+from services.deal_activities import DealActivitiesService
+from services.profiles import ProfilesService
+from dependencies.auth import get_current_user
+from schemas.auth import UserResponse
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/v1/entities/deal_activities", tags=["deal_activities"])
+
+
+class DealActivityCreate(BaseModel):
+    deal_id: int
+    activity_type: str = "note"
+    description: str
+
+
+class DealActivityResponse(BaseModel):
+    id: int
+    deal_id: int
+    user_id: str
+    user_name: Optional[str] = None
+    activity_type: str
+    description: str
+    created_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+class DealActivityListResponse(BaseModel):
+    items: List[DealActivityResponse]
+    total: int
+    skip: int
+    limit: int
+
+
+@router.get("", response_model=DealActivityListResponse)
+async def list_activities(
+    deal_id: int = Query(..., description="Deal ID to fetch activities for"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    current_user: UserResponse = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    service = DealActivitiesService(db)
+    result = await service.get_by_deal(deal_id, skip=skip, limit=limit)
+    return result
+
+
+@router.post("", response_model=DealActivityResponse, status_code=201)
+async def create_activity(
+    data: DealActivityCreate,
+    current_user: UserResponse = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    # Get user name from profile
+    user_name = None
+    try:
+        profile_service = ProfilesService(db)
+        profile = await profile_service.get_by_field("user_id", str(current_user.id))
+        if profile:
+            user_name = profile.name
+    except Exception:
+        pass
+
+    service = DealActivitiesService(db)
+    try:
+        result = await service.create({
+            "deal_id": data.deal_id,
+            "user_id": str(current_user.id),
+            "user_name": user_name or "Usuário",
+            "activity_type": data.activity_type,
+            "description": data.description,
+        })
+        if not result:
+            raise HTTPException(status_code=400, detail="Failed to create activity")
+        return result
+    except Exception as e:
+        logger.error(f"Error creating deal_activity: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.delete("/{activity_id}")
+async def delete_activity(
+    activity_id: int,
+    current_user: UserResponse = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    service = DealActivitiesService(db)
+    # Check if admin
+    is_admin = False
+    try:
+        profile_service = ProfilesService(db)
+        profile = await profile_service.get_by_field("user_id", str(current_user.id))
+        is_admin = bool(profile and profile.role == "admin")
+    except Exception:
+        pass
+
+    # Admin can delete any; others only their own
+    success = await service.delete(
+        activity_id,
+        user_id=None if is_admin else str(current_user.id),
+    )
+    if not success:
+        raise HTTPException(status_code=404, detail="Activity not found")
+    return {"message": "Deleted", "id": activity_id}$ grep -rn "cookie\|middleware\|CORSMiddleware" /workspace/app/backend/main.py 2>/dev/null || grep -rn "cookie\|middleware" /workspace/app/backend/core/ --include="*.py" | head -20
+
+11:from fastapi.middleware.cors import CORSMiddleware
+90:app.add_middleware(
+91:    CORSMiddleware,
+$ cat /workspace/app/backend/main.py
+
+import importlib
+import logging
+import os
+import pkgutil
+import traceback
+from contextlib import asynccontextmanager
+from datetime import datetime
+
+from core.config import settings
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRouter
+
+# MODULE_IMPORTS_START
+from services.database import initialize_database, close_database
+from services.mock_data import initialize_mock_data
+from services.auth import initialize_admin_user
+# MODULE_IMPORTS_END
+
+
+def setup_logging():
+    """Configure the logging system."""
+    if os.environ.get("IS_LAMBDA") == "true":
+        return
+
+    # Create the logs directory
+    log_dir = "logs"
+    if not os.path.exists(log_dir):
+        os.makedirs(log_dir)
+
+    # Generate log filename with timestamp
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    log_file = f"{log_dir}/app_{timestamp}.log"
+
+    # Configure log format
+    log_format = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+
+    # Configure the root logger
+    logging.basicConfig(
+        level=logging.DEBUG,
+        format=log_format,
+        handlers=[
+            # File handler
+            logging.FileHandler(log_file, encoding="utf-8"),
+            # Console handler
+            logging.StreamHandler(),
+        ],
+    )
+
+    # Set log levels for specific modules
+    logging.getLogger("uvicorn").setLevel(logging.DEBUG)
+    logging.getLogger("fastapi").setLevel(logging.DEBUG)
+
+    # Log configuration details
+    logger = logging.getLogger(__name__)
+    logger.info("=== Logging system initialized ===")
+    logger.info(f"Log file: {log_file}")
+    logger.info("Log level: INFO")
+    logger.info(f"Timestamp: {timestamp}")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    logger = logging.getLogger(__name__)
+    logger.info("=== Application startup initiated ===")
+
+    # MODULE_STARTUP_START
+    await initialize_database()
+    await initialize_mock_data()
+    await initialize_admin_user()
+    # MODULE_STARTUP_END
+
+    logger.info("=== Application startup completed successfully ===")
+    yield
+    # MODULE_SHUTDOWN_START
+    await close_database()
+    # MODULE_SHUTDOWN_END
+
+
+app = FastAPI(
+    title="FastAPI Modular Template",
+    description="A best-practice FastAPI template with modular architecture",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+
+# MODULE_MIDDLEWARE_START
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r".*",
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["*"],
+)
+# MODULE_MIDDLEWARE_END
+
+
+# Auto-discover and include all routers from the local `routers` package
+def include_routers_from_package(app: FastAPI, package_name: str = "routers") -> None:
+    """Discover and include all APIRouter objects from a package.
+
+    This scans the given package (and subpackages) for module-level variables that
+    are instances of FastAPI's APIRouter. It supports "router", "admin_router" names.
+    """
+
+    logger = logging.getLogger(__name__)
+
+    try:
+        pkg = importlib.import_module(package_name)
+    except Exception as exc:  # pragma: no cover - defensive logging
+        logger.debug("Routers package '%s' not loaded: %s", package_name, exc)
+        return
+
+    discovered: int = 0
+    for _finder, module_name, is_pkg in pkgutil.walk_packages(pkg.__path__, pkg.__name__ + "."):
+        # Only import leaf modules; subpackages will be walked automatically
+        if is_pkg:
+            continue
+        try:
+            module = importlib.import_module(module_name)
+        except Exception as exc:  # pragma: no cover - defensive logging
+            logger.warning("Failed to import module '%s': %s", module_name, exc)
+            continue
+
+        # Check for router variable names: router and admin_router
+        for attr_name in ("router", "admin_router"):
+            if not hasattr(module, attr_name):
+                continue
+
+            attr = getattr(module, attr_name)
+
+            if isinstance(attr, APIRouter):
+                app.include_router(attr)
+                discovered += 1
+                logger.info("Included router: %s.%s", module_name, attr_name)
+            elif isinstance(attr, (list, tuple)):
+                for idx, item in enumerate(attr):
+                    if isinstance(item, APIRouter):
+                        app.include_router(item)
+                        discovered += 1
+                        logger.info("Included router from list: %s.%s[%d]", module_name, attr_name, idx)
+
+    if discovered == 0:
+        logger.debug("No routers discovered in package '%s'", package_name)
+
+
+# Setup logging before router discovery
+setup_logging()
+include_routers_from_package(app, "routers")
+
+
+# Add exception handler for all exceptions except HTTPException
+@app.exception_handler(Exception)
+async def general_exception_handler(request: Request, exc: Exception):
+    """Handle all exceptions except HTTPException
+
+    - Dev environment: Return full stack trace and exception details
+    - Prod environment: Return only "Internal server error"
+    """
+    # Re-raise HTTPException to let FastAPI handle it normally
+    if isinstance(exc, HTTPException):
+        raise exc
+
+    logger = logging.getLogger(__name__)
+    error_message = str(exc)
+    error_type = type(exc).__name__
+
+    # Log full error details regardless of environment
+    logger.error(f"Exception: {error_type}: {error_message}\n{traceback.format_exc()}")
+
+    # Determine if we're in dev environment
+    is_dev = os.getenv("ENVIRONMENT", "prod").lower() == "dev"
+
+    if is_dev:
+        # Dev environment: return full stack trace and exception details
+        error_detail = f"{error_type}: {error_message}\n{traceback.format_exc()}"
+        return JSONResponse(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, content={"detail": error_detail})
+    else:
+        # Prod environment: return only generic error message
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, content={"detail": "Internal Server Error"}
+        )
+
+
+@app.get("/")
+def root():
+    return {"message": "FastAPI Modular Template is running"}
+
+
+@app.get("/health")
+def health_check():
+    return {"status": "healthy"}
+
+
+def run_in_debug_mode(app: FastAPI):
+    """Run the FastAPI app in debug mode with proper asyncio handling.
+
+    This function handles the special case of running in a debugger (PyCharm, VS Code, etc.)
+    where asyncio is patched, causing conflicts with uvicorn's asyncio_run.
+
+    It loads environment variables from ../.env and uses asyncio.run() directly
+    to avoid uvicorn's asyncio_run conflicts.
+
+    Args:
+        app: The FastAPI application instance
+    """
+    import asyncio
+    from pathlib import Path
+
+    import uvicorn
+    from dotenv import load_dotenv
+
+    # Load environment variables from ../.env in debug mode
+    # If `LOCAL_DEBUG=true` is set, then MetaGPT's `ProjectBuilder.build()` will generate the `.env` file
+    env_path = Path(__file__).parent.parent / ".env"
+    if env_path.exists():
+        load_dotenv(env_path, override=True)
+        logger = logging.getLogger(__name__)
+        logger.info(f"Loaded environment variables from {env_path}")
+
+    # In debug mode, use asyncio.run() directly to avoid uvicorn's asyncio_run conflicts
+    config = uvicorn.Config(
+        app,
+        host="0.0.0.0",
+        port=int(settings.port),
+        log_level="info",
+    )
+    server = uvicorn.Server(config)
+    asyncio.run(server.serve())
+
+
+if __name__ == "__main__":
+    import sys
+
+    import uvicorn
+
+    # Detect if running in debugger (PyCharm, VS Code, etc.)
+    # Debuggers patch asyncio which conflicts with uvicorn's asyncio_run
+    is_debugging = "pydevd" in sys.modules or (hasattr(sys, "gettrace") and sys.gettrace() is not None)
+
+    if is_debugging:
+        run_in_debug_mode(app)
+    else:
+        # Enable reload in normal mode
+        uvicorn.run(
+            app,
+            host="0.0.0.0",
+            port=int(settings.port),
+            reload_excludes=["**/*.py"],
+        )
+$ grep -rn "getAPIBaseURL\|baseUrl\|fetch.*api" /workspace/app/frontend/src/pages/SalesFunnel.tsx | head -10
+
+50:import { getAPIBaseURL } from '@/lib/config';
+251:      const baseUrl = getAPIBaseURL();
+253:        `${baseUrl}/api/v1/clients/search?q=${encodeURIComponent(query)}`,
+460:      const baseUrl = getAPIBaseURL();
+462:        `${baseUrl}/api/v1/entities/deal_activities?deal_id=${dealId}&limit=200`,
+482:      const baseUrl = getAPIBaseURL();
+483:      const res = await fetch(`${baseUrl}/api/v1/entities/deal_activities`, {
+510:      const baseUrl = getAPIBaseURL();
+511:      const res = await fetch(`${baseUrl}/api/v1/entities/deal_activities/${activityId}`, {
+$ grep -rn "getAPIBaseURL" /workspace/app/frontend/src/ --include="*.ts" --include="*.tsx" | head -10
+
+/workspace/app/frontend/src/api/settings.ts:1:import { getAPIBaseURL } from '../lib/config';
+/workspace/app/frontend/src/api/settings.ts:4:const getAPIBase = () => `${getAPIBaseURL()}/api/v1`;
+/workspace/app/frontend/src/lib/auth.ts:2:import { getAPIBaseURL } from './config';
+/workspace/app/frontend/src/lib/auth.ts:17:    return getAPIBaseURL();
+/workspace/app/frontend/src/lib/config.ts:76:export function getAPIBaseURL(): string {
+/workspace/app/frontend/src/lib/config.ts:82:// export const API_BASE_URL = getAPIBaseURL();
+/workspace/app/frontend/src/lib/config.ts:86:    return getAPIBaseURL();
+/workspace/app/frontend/src/pages/SalesFunnel.tsx:50:import { getAPIBaseURL } from '@/lib/config';
+/workspace/app/frontend/src/pages/SalesFunnel.tsx:251:      const baseUrl = getAPIBaseURL();
+/workspace/app/frontend/src/pages/SalesFunnel.tsx:460:      const baseUrl = getAPIBaseURL();
+$ cat /workspace/app/frontend/src/lib/auth.ts
+
+import axios, { AxiosInstance } from 'axios';
+import { getAPIBaseURL } from './config';
+
+class RPApi {
+  private client: AxiosInstance;
+
+  constructor() {
+    this.client = axios.create({
+      withCredentials: true,
+      headers: {
+        'Content-Type': 'application/json',
+      },
+    });
+  }
+
+  private getBaseURL() {
+    return getAPIBaseURL();
+  }
+
+  async getCurrentUser() {
+    try {
+      const response = await this.client.get(
+        `${this.getBaseURL()}/api/v1/auth/me`
+      );
+      return response.data;
+    } catch (error) {
+      if (error.response?.status === 401) {
+        return null;
+      }
+      throw new Error(
+        error.response?.data?.detail || 'Failed to get user info'
+      );
+    }
+  }
+
+  async login() {
+    try {
+      const response = await this.client.get(
+        `${this.getBaseURL()}/api/v1/auth/login`
+      );
+      // The backend will redirect to OIDC provider
+      // SSO will work via cookies automatically
+      window.location.href = response.data.redirect_url;
+    } catch (error) {
+      throw new Error(
+        error.response?.data?.detail || 'Failed to initiate login'
+      );
+    }
+  }
+
+  async logout() {
+    try {
+      const response = await this.client.get(
+        `${this.getBaseURL()}/api/v1/auth/logout`
+      );
+      // The backend will redirect to OIDC provider logout
+      window.location.href = response.data.redirect_url;
+    } catch (error) {
+      throw new Error(error.response?.data?.detail || 'Failed to logout');
+    }
+  }
+}
+
+export const authApi = new RPApi();
+$ grep -rn "cookie\|token\|Bearer" /workspace/app/frontend/node_modules/@metagptx/web-sdk/dist/ 2>/dev/null | head -20
+
+/workspace/app/frontend/node_modules/@metagptx/web-sdk/dist/index.js:1:import e from"axios";import t from"qs";const n=e=>{let t=e.response?.status;if(t&&t>=400&&t!==401)try{typeof window<`u`&&window.top&&window.top?.postMessage({type:`mgx-appview-error`,targetName:window.name,data:{errMsg:e.response?.data?.message||e.response?.data?.detail||`Server Error`,stack:JSON.stringify({url:e.response?.config?.url,data:e.response?.data,status:e.response?.status})}},`*`)}catch(e){console.warn(`Failed to notify parent window about API error:`,e)}},r=(r={})=>{let{onUnauthorized:i,...a}=r,o=typeof globalThis<`u`&&`localStorage`in globalThis&&typeof globalThis.localStorage?.getItem==`function`?globalThis.localStorage.getItem(`token`)??void 0:void 0,s={timeout:6e4,paramsSerializer:e=>t.stringify(e,{arrayFormat:`brackets`}),...a,headers:{"Content-Type":`application/json`,"App-Host":globalThis?.window?.location?.origin??``,...o?{Authorization:`Bearer ${o}`}:{},...a.headers}},c=e.create(s);return c.interceptors.request.use(e=>e,e=>Promise.reject(e)),c.interceptors.response.use(e=>e,e=>{let t=e.response?.status;return t===401&&i&&i(),n(e),Promise.reject(e)}),c},i=[`stripe.com`],a=e=>typeof e==`string`?e.startsWith(`_`)||e.startsWith(`$`)||e===`constructor`||e===`toString`||e===`valueOf`||e===`inspect`||e===`toJSON`:!0,o=()=>{let e=window.location?.href??``,t=``;e.startsWith(`/`)?t=e:e&&(t=e.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i,``));let n=new URLSearchParams({from_url:t});window.location.href=`/api/v1/auth/login?${n.toString()}`},s=()=>globalThis?.window?.name?.includes(`devIframe`),c=e=>e?i.some(t=>e.toString().includes(t)):!1,l=e=>{let{requestInstance:t}=e;return{async login(){let e=new URLSearchParams(window.location.search),t=e.get(`token`);t&&typeof globalThis<`u`&&`localStorage`in globalThis?(globalThis.localStorage?.setItem(`token`,t),globalThis.localStorage?.setItem(`isLougOutManual`,`false`),window.location.href=`/`):setTimeout(()=>{o()})},async me(){return t.get(`/api/v1/auth/me`)},async logout(){typeof globalThis<`u`&&`localStorage`in globalThis&&(globalThis.localStorage?.removeItem(`token`),globalThis.localStorage?.setItem(`isLougOutManual`,`true`));let e=await t.get(`/api/v1/auth/logout`);return typeof globalThis<`u`&&`window`in globalThis&&(globalThis.window.opener=null),window.location.href=`/`,e},toLogin:o}},u=e=>{let{requestInstance:t,entityName:n}=e,r=`/api/v1/entities/${n}`,i=e=>{if(!e)return;let t={...e};return e.fields&&Array.isArray(e.fields)&&(t.fields=e.fields.join(`,`)),e.query&&typeof e.query==`object`&&(t.query=JSON.stringify(e.query)),t};return{async query(e){let n=i(e);return t.get(r,{params:n})},async queryAll(e){let n=i(e);return t.get(`${r}/all`,{params:n})},async get(e){let{id:n,...a}=e,o=i(a);return t.get(`${r}/${n}`,{params:o})},async create(e){return t.post(r,e.data)},async update(e){return t.put(`${r}/${e.id}`,e.data)},async delete(e){return t.delete(`${r}/${e.id}`)},async deleteBatch(e){return t.delete(`${r}/batch`,{data:{ids:e.ids}})},async createBatch(e){return t.post(`${r}/batch`,e.data)},async updateBatch(e){return t.put(`${r}/batch`,e.data)}}},d=e=>{let{requestInstance:t}=e,n=new Map;return new Proxy({},{get(e,r){if(!a(r))return n.has(r)||n.set(r,u({requestInstance:t,entityName:r})),n.get(r)}})},f=e=>{let{requestInstance:t}=e;return{async invoke(e){let{url:n,method:r=`GET`,data:i,options:a={}}=e;if(typeof window<`u`&&a?.responseType===`stream`){let e;try{typeof globalThis<`u`&&`localStorage`in globalThis&&typeof globalThis.localStorage?.getItem==`function`&&(e=globalThis.localStorage.getItem(`token`)??void 0)}catch{}let t={"Content-Type":`application/json`,"App-Host":globalThis?.window?.location?.origin??``,...e?{Authorization:`Bearer ${e}`}:{},...a.headers||{}},o;i&&[`POST`,`PUT`,`PATCH`].includes(r.toUpperCase())&&(o=JSON.stringify(i));let s=await fetch(n,{method:r.toUpperCase(),headers:t,body:o});return s}let o={method:r.toUpperCase(),url:n,...a};return i&&[`POST`,`PUT`,`PATCH`].includes(o.method)?o.data=i:i&&[`GET`,`DELETE`].includes(o.method)&&(o.params=i),t.request(o)}}},p=e=>{let{requestInstance:t}=e;return new Proxy({},{get(e,n){if(!a(n))return new Proxy({},{get(e,r){if(!a(r))return(e={})=>{let i=`/api/integrations/core/${r}`;n!==`core`&&(i=`/api/integrations/providers/${n}/${r}`);let{payload:a={},option:o={}}=e,s=a instanceof FormData?{...o,headers:{...o.headers,"Content-Type":void 0}}:o;return t.post(i,a,s)}}})}})};let m=null;const h=e=>{if(m)return;let{requestInstance:t}=e,n=async e=>{let n=globalThis?.localStorage?.getItem(`token`);if(n)return;let r=e.token,i=await t.post(`/api/v1/auth/token/exchange`,{platform_token:r});i.status===200&&i.data.token&&(globalThis?.localStorage?.setItem(`token`,i.data.token),window.location.href=`/`)},r=e=>{switch(e.data.type){case`mgx-token-saved`:n(e.data.data);break;default:break}};m={requestInstance:t,handleMessage:r},globalThis?.window?.addEventListener(`message`,r)},g=()=>{let e=(e,t,n,r)=>{if(globalThis?.window===void 0||!globalThis?.window?.top){console.warn(`postMessage: window.top is not available`);return}try{let{targetOrigin:i=`*`,targetName:a=globalThis?.window?.name??``}=n||{},o={type:e,targetName:a,data:t};(r??globalThis?.window?.top)?.postMessage(o,i)}catch(e){console.warn(`Failed to send postMessage:`,e)}};return{postMessage:e}};let _=!1;const v=e=>{h(e);let{postMessage:t}=g(),n=()=>{if(_)return;_=!0;let e=globalThis?.localStorage?.getItem(`token`),n=globalThis?.localStorage?.getItem(`isLougOutManual`)===`true`,r=window.self!==window.top&&window.name?.includes(`devIframe`);!e&&!n&&r&&(t(`mgx-token-request`,{domain:globalThis?.window?.location?.href??``},{},globalThis?.window?.opener),t(`mgx-token-request`,{domain:globalThis?.window?.location?.href??``}))};return n(),{createPage(e){let{path:n,prompt:r}=e;t(`mgx-create-page`,{path:n??globalThis?.window?.location?.pathname??``,prompt:r})}}},y=()=>{let{postMessage:e}=g(),t=t=>{if(t){if(globalThis?.window===void 0){console.warn(`openUrl: window is not available`);return}if(c(t)&&s()){e(`mgx-open-url`,{url:t.toString()},{},globalThis?.window?.opener);return}globalThis.window.location.href=t.toString()}};return{openUrl:t}},b=e=>{let{requestInstance:t}=e;async function n(e,t,n,r){let i=e.body?.getReader();if(!i){let e=Error(`Response body is not readable`);throw r?.(e),e}let a=new TextDecoder,o=``,s=``;try{for(;;){let{done:e,value:n}=await i.read();if(e)break;s+=a.decode(n,{stream:!0});let c=s.split(`
+/workspace/app/frontend/node_modules/@metagptx/web-sdk/dist/index.js:2:`);s=c.pop()||``;for(let e of c){if(!e.startsWith(`data: `))continue;let n=e.slice(6).trim();if(n===`[DONE]`)continue;try{let e=JSON.parse(n);if(e.content?.startsWith(`[ERROR]`)){let t=Error(e.content);throw r?.(t),t}e.content&&(o+=e.content,t?.({content:e.content}))}catch(e){if(e.message?.startsWith(`[ERROR]`))throw e}}}if(s.startsWith(`data: `)){let e=s.slice(6).trim();if(e!==`[DONE]`)try{let n=JSON.parse(e);if(n.content?.startsWith(`[ERROR]`)){let e=Error(n.content);throw r?.(e),e}n.content&&(o+=n.content,t?.({content:n.content}))}catch(e){if(e.message?.startsWith(`[ERROR]`))throw e}}let e={content:o};return n?.(e),e}catch(e){throw e instanceof Error&&r?.(e),e}}async function r(e){let{messages:r,model:i,stream:a,timeout:o}=e,s=`/api/v1/aihub/gentxt`,c={messages:r,model:i,stream:a};if(a){let r=e,{onChunk:i,onComplete:a,onError:l}=r;if(typeof window<`u`){let e;try{typeof globalThis<`u`&&`localStorage`in globalThis&&typeof globalThis.localStorage?.getItem==`function`&&(e=globalThis.localStorage.getItem(`token`)??void 0)}catch{}let t={"Content-Type":`application/json`,"App-Host":globalThis?.window?.location?.origin??``,...e?{Authorization:`Bearer ${e}`}:{}},r=new AbortController,u=o?setTimeout(()=>r.abort(),o):void 0;try{let e=await fetch(s,{method:`POST`,headers:t,body:JSON.stringify(c),signal:r.signal});if(u&&clearTimeout(u),!e.ok){let t=Error(`HTTP error! status: ${e.status}`);throw l?.(t),t}return await n(e,i,a,l)}catch(e){throw u&&clearTimeout(u),e instanceof Error&&l?.(e),e}}let u=await t.request({method:`POST`,url:s,data:c,responseType:`stream`,timeout:o});return{content:u.data}}return t.request({method:`POST`,url:s,data:c,timeout:o})}async function i(e,n={}){let{prompt:r,model:i,size:a=`1024x1024`,quality:o=`standard`,n:s=1,image:c}=e,{timeout:l=6e5}=n,u=`/api/v1/aihub/genimg`,d={prompt:r,model:i,size:a,n:s};return c||(d.quality=o),c&&(d.image=c),t.request({method:`POST`,url:u,data:d,timeout:l})}async function a(e,n={}){let{prompt:r,model:i,size:a=`1280x720`,seconds:o=`4`,image:s}=e,{timeout:c=6e5}=n,l=`/api/v1/aihub/genvideo`,u={prompt:r,model:i,size:a,seconds:o};return s&&(u.image=s),t.request({method:`POST`,url:l,data:u,timeout:c})}async function o(e,n={}){let{text:r,model:i,gender:a=`female`}=e,{timeout:o=6e4}=n,s=`/api/v1/aihub/genaudio`,c={text:r,model:i,gender:a};return t.request({method:`POST`,url:s,data:c,timeout:o})}async function s(e,n={}){let{audio:r,model:i=`scribe_V2`}=e,{timeout:a=6e4}=n,o=`/api/v1/aihub/transcribe`,s={audio:r,model:i};return t.request({method:`POST`,url:o,data:s,timeout:a})}return{gentxt:r,genimg:i,genvideo:a,genaudio:o,transcribe:s}};function x(e){return new Promise(t=>{let n=document.createElement(`input`);n.type=`file`,e&&(n.accept=e),n.onchange=()=>{let e=n.files?.[0]??null;t(e)},n.oncancel=()=>{t(null)};let r=()=>{setTimeout(()=>{n.files?.length||t(null),window.removeEventListener(`focus`,r)},300)};window.addEventListener(`focus`,r),n.click()})}const S=e=>{let{requestInstance:t}=e;async function n(e){return t.request({method:`POST`,url:`/api/v1/storage/create-bucket`,data:e})}async function r(){return t.request({method:`GET`,url:`/api/v1/storage/list-buckets`})}async function i(e){return t.request({method:`GET`,url:`/api/v1/storage/list-objects`,params:e})}async function a(e){return t.request({method:`GET`,url:`/api/v1/storage/get-object-info`,params:e})}async function o(e){return t.request({method:`POST`,url:`/api/v1/storage/rename-object`,data:e})}async function s(e){return t.request({method:`POST`,url:`/api/v1/storage/upload-url`,data:e})}async function c(e){return t.request({method:`POST`,url:`/api/v1/storage/download-url`,data:e})}async function l(e){let{bucket_name:t,accept:n}=e,{file:r,object_key:i}=e;if(!r){if(typeof window>`u`||typeof document>`u`)throw TypeError(`File picker is only available in browser environment. Please provide a file.`);let e=await x(n);if(!e)throw Error(`File selection cancelled`);r=e}i||=r.name;let{data:a}=await s({bucket_name:t,object_key:i}),o=await fetch(a.upload_url,{method:`PUT`,body:r,headers:{"Content-Type":r.type||`application/octet-stream`}});if(!o.ok)throw Error(`Upload failed with status ${o.status}: ${o.statusText}`);return{bucket_name:t,object_key:i,size:r.size,file_name:r.name}}async function u(e){let{data:t}=await c(e);if(typeof window<`u`&&typeof document<`u`){let n=document.createElement(`a`);n.href=t.download_url;let r=e.object_key.split(`/`).pop()||`download`;n.download=r,document.body.appendChild(n),n.click(),document.body.removeChild(n)}return t.download_url}return{createBucket:n,listBuckets:r,listObjects:i,getObjectInfo:a,renameObject:o,getUploadUrl:s,getDownloadUrl:c,upload:l,download:u}},C=(e={})=>{let t=r({baseURL:`/`,...e}),n=l({requestInstance:t}),i=d({requestInstance:t}),a=f({requestInstance:t}),o=p({requestInstance:t}),s=v({requestInstance:t}),c=y(),u=b({requestInstance:t}),m=S({requestInstance:t});return{auth:n,entities:i,apiCall:a,integrations:o,frame:s,utils:c,ai:u,storage:m}};export{C as createClient};
+$ cat /workspace/app/frontend/src/lib/config.ts
+
+// Runtime configuration
+let runtimeConfig: {
+  API_BASE_URL: string;
+} | null = null;
+
+// Configuration loading state
+let configLoading = true;
+
+// Default fallback configuration
+const defaultConfig = {
+  API_BASE_URL: 'http://127.0.0.1:8000', // Only used if runtime config fails to load
+};
+
+// Function to load runtime configuration
+export async function loadRuntimeConfig(): Promise<void> {
+  try {
+    console.log('🔧 DEBUG: Starting to load runtime config...');
+    // Try to load configuration from a config endpoint
+    const response = await fetch('/api/config');
+    if (response.ok) {
+      const contentType = response.headers.get('content-type');
+      // Only parse as JSON if the response is actually JSON
+      if (contentType && contentType.includes('application/json')) {
+        runtimeConfig = await response.json();
+        console.log('Runtime config loaded successfully');
+      } else {
+        console.log(
+          'Config endpoint returned non-JSON response, skipping runtime config'
+        );
+      }
+    } else {
+      console.log(
+        '🔧 DEBUG: Config fetch failed with status:',
+        response.status
+      );
+    }
+  } catch (error) {
+    console.log('Failed to load runtime config, using defaults:', error);
+  } finally {
+    configLoading = false;
+    console.log(
+      '🔧 DEBUG: Config loading finished, configLoading set to false'
+    );
+  }
+}
+
+// Get current configuration
+export function getConfig() {
+  // If config is still loading, return default config to avoid using stale Vite env vars
+  if (configLoading) {
+    console.log('Config still loading, using default config');
+    return defaultConfig;
+  }
+
+  // First try runtime config (for Lambda)
+  if (runtimeConfig) {
+    console.log('Using runtime config');
+    return runtimeConfig;
+  }
+
+  // Then try Vite environment variables (for local development)
+  if (import.meta.env.VITE_API_BASE_URL) {
+    const viteConfig = {
+      API_BASE_URL: import.meta.env.VITE_API_BASE_URL,
+    };
+    console.log('Using Vite environment config');
+    return viteConfig;
+  }
+
+  // Finally fall back to default
+  console.log('Using default config');
+  return defaultConfig;
+}
+
+// Dynamic API_BASE_URL getter - this will always return the current config
+export function getAPIBaseURL(): string {
+  return getConfig().API_BASE_URL;
+}
+
+// For backward compatibility, but this should be avoided
+// Removed static export to prevent using stale config values
+// export const API_BASE_URL = getAPIBaseURL();
+
+export const config = {
+  get API_BASE_URL() {
+    return getAPIBaseURL();
+  },
+};
+$ sed -n '155,200p' /workspace/app/backend/routers/clients.py
+
+    for key, value in update_data.items():
+        setattr(client, key, value)
+
+    await db.commit()
+    return {"id": client.id, "name": client.name}
+
+
+@router.delete("/delete/{client_id}")
+async def delete_client(
+    client_id: int,
+    current_user: UserResponse = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete a client."""
+    result = await db.execute(
+        select(Clients).where(Clients.id == client_id, Clients.user_id == current_user.id)
+    )
+    client = result.scalar_one_or_none()
+    if not client:
+        raise HTTPException(status_code=404, detail="Cliente não encontrado")
+
+    await db.delete(client)
+    await db.commit()
+    return {"deleted": True}
+
+
+@router.get("/search")
+async def search_clients(
+    q: str = "",
+    current_user: UserResponse = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Search clients by name, CPF, or phone for autocomplete."""
+    if not q or len(q) < 2:
+        return {"items": []}
+
+    search_term = f"%{q}%"
+    query = (
+        select(Clients)
+        .where(
+            Clients.user_id == current_user.id,
+            (
+                Clients.name.ilike(search_term)
+                | Clients.cpf_cnpj.ilike(search_term)
+                | Clients.phone.ilike(search_term)
+                | Clients.email.ilike(search_term)
+$ sed -n '240,265p' /workspace/app/frontend/src/pages/SalesFunnel.tsx
+
+  const clientSearchTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clientDropdownRef = useRef<HTMLDivElement>(null);
+
+  const searchClients = useCallback(async (query: string) => {
+    if (query.length < 2) {
+      setClientSearchResults([]);
+      setShowClientDropdown(false);
+      return;
+    }
+    setClientSearchLoading(true);
+    try {
+      const baseUrl = getAPIBaseURL();
+      const res = await fetch(
+        `${baseUrl}/api/v1/clients/search?q=${encodeURIComponent(query)}`,
+        { credentials: 'include' },
+      );
+      if (res.ok) {
+        const data = await res.json();
+        setClientSearchResults(data.items ?? []);
+        setShowClientDropdown(true);
+      }
+    } catch (err) {
+      console.error('Client search error:', err);
+    }
+    setClientSearchLoading(false);
+  }, []);
+$ grep -n "fetch(" /workspace/app/frontend/src/pages/SalesFunnel.tsx
+
+252:      const res = await fetch(
+461:      const res = await fetch(
+483:      const res = await fetch(`${baseUrl}/api/v1/entities/deal_activities`, {
+511:      const res = await fetch(`${baseUrl}/api/v1/entities/deal_activities/${activityId}`, {
